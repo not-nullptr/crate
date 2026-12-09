@@ -7,6 +7,11 @@
 //!
 //! Output costs one notification per batch of bytes where the PL011 costs an
 //! exit per byte, which is why it exists beside the UART.
+//!
+//! The window size the app knows (VIRTIO 1.2, 5.3.3's F_SIZE) rides in the
+//! configuration space: the guest reads it when it sets the port up, and again
+//! at each configuration change notification, so a full-screen program draws
+//! for the screen it is really on.
 
 use std::sync::{Arc, Mutex};
 
@@ -82,9 +87,65 @@ impl ConsoleInput {
     }
 }
 
+/// virtio 1.2, 5.3.3: the configuration's cols and rows are valid.
+const F_SIZE: u64 = 1 << 0;
+
+/// A console window, in cells (VIRTIO 1.2, 5.3.4). Zero is "not known", which
+/// the guest's tty then reports as no size at all: full-screen programs fall
+/// back to the size terminfo gives them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Size {
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Default)]
+struct SizeState {
+    size: Size,
+    /// Says a configuration change when the size moves (VIRTIO 1.2, 5.3.6),
+    /// once the driver has the device set up; before that the driver reads the
+    /// size as it probes the device.
+    interrupt: Option<Arc<Interrupt>>,
+}
+
+/// The app's side of a virtio console's window size.
+#[derive(Clone, Default)]
+pub struct ConsoleSize(Arc<Mutex<SizeState>>);
+
+impl ConsoleSize {
+    /// `cols` by `rows` cells, the driver told at once if it has the device
+    /// set up and the size moved.
+    pub fn set(&self, cols: u16, rows: u16) {
+        let mut state = self.0.lock().unwrap();
+        let size = Size { cols, rows };
+        if state.size == size {
+            return;
+        }
+        state.size = size;
+        if let Some(interrupt) = &state.interrupt {
+            interrupt.signal_config();
+        }
+    }
+
+    fn get(&self) -> Size {
+        self.0.lock().unwrap().size
+    }
+}
+
+/// The configuration space of VIRTIO 1.2, 5.3.4: cols and rows, then
+/// max_nr_ports and emerg_wr, which stay zero as there is one port and no
+/// emergency write.
+fn config_space(size: Size) -> [u8; 12] {
+    let mut config = [0; 12];
+    config[..2].copy_from_slice(&size.cols.to_le_bytes());
+    config[2..4].copy_from_slice(&size.rows.to_le_bytes());
+    config
+}
+
 pub struct Console {
     output: Output,
     rx: ConsoleInput,
+    size: ConsoleSize,
     tx: Option<(Queue, Arc<Interrupt>)>,
 }
 
@@ -93,12 +154,17 @@ impl Console {
         Console {
             output,
             rx: ConsoleInput(Arc::default()),
+            size: ConsoleSize::default(),
             tx: None,
         }
     }
 
     pub fn input(&self) -> ConsoleInput {
         self.rx.clone()
+    }
+
+    pub fn size(&self) -> ConsoleSize {
+        self.size.clone()
     }
 }
 
@@ -108,7 +174,7 @@ impl VirtioDevice for Console {
     }
 
     fn features(&self) -> u64 {
-        F_VERSION_1
+        F_VERSION_1 | F_SIZE
     }
 
     fn queue_max_sizes(&self) -> &[u16] {
@@ -116,7 +182,7 @@ impl VirtioDevice for Console {
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        read_config_bytes(&[], offset, data);
+        read_config_bytes(&config_space(self.size.get()), offset, data);
     }
 
     fn activate(&mut self, activation: Activation) {
@@ -125,6 +191,7 @@ impl VirtioDevice for Console {
             return;
         };
         self.rx.0.lock().unwrap().queue = Some((rx, activation.interrupt.clone()));
+        self.size.0.lock().unwrap().interrupt = Some(activation.interrupt.clone());
         self.tx = Some((tx, activation.interrupt));
     }
 
@@ -175,6 +242,7 @@ impl VirtioDevice for Console {
 
     fn reset(&mut self) {
         self.rx.0.lock().unwrap().queue = None;
+        self.size.0.lock().unwrap().interrupt = None;
         self.tx = None;
     }
 }
@@ -231,5 +299,40 @@ mod tests {
         memory.read(DATA + 0x100, &mut got).unwrap();
         assert_eq!(&got, b"root");
         assert_eq!(driver.take_used(), Some((1, 4)));
+    }
+
+    #[test]
+    fn reports_its_size_and_says_when_it_changes() {
+        let memory = memory();
+        let mut dev = Console::new(Arc::new(|_: &[u8]| {}));
+        let size = dev.size();
+        let mut space = [0; 12];
+        size.set(100, 40);
+        dev.read_config(0, &mut space);
+        assert_eq!(space[..4], [100, 0, 40, 0], "cols and rows, little-endian");
+
+        // Nothing to interrupt before the driver sets the device up: it reads
+        // the size as it probes.
+        let chip = Arc::new(LevelRecorder::default());
+        dev.activate(Activation {
+            memory: memory.clone(),
+            queues: vec![
+                Queue::new(memory.clone(), config(8)),
+                Queue::new(memory, config(8)),
+            ],
+            interrupt: Interrupt::new(IrqLine::new(chip.clone(), 7)),
+            features: F_VERSION_1 | F_SIZE,
+        });
+        assert!(!chip.level(7));
+        size.set(100, 40);
+        assert!(!chip.level(7), "the same size again says nothing");
+
+        size.set(132, 43);
+        assert!(
+            chip.level(7),
+            "a configuration change interrupts the driver"
+        );
+        dev.read_config(0, &mut space);
+        assert_eq!(space[..4], [132, 0, 43, 0]);
     }
 }
