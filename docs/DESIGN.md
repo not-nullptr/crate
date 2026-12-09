@@ -421,7 +421,12 @@ posted), and `input_ready` says when there is room again: when the UART's
 FIFO empties, when the guest posts buffers. Pointers and enumerations from C
 are checked, and a panic never crosses into C: a panic hook stops the machine
 with CRATE_STOP_ERROR, so the other CPUs leave guest code rather than run on
-without one. `CRATE_CPU_AUTO` probes hvf by making and dropping a VM.
+without one. `CRATE_CPU_AUTO` probes hvf by making and dropping a VM. A virtio
+console's window size goes the other way, through `crate_console_set_size`:
+the device puts it in its configuration space and says so with a configuration
+change, and the guest sizes the tty on that port to it, SIGWINCH and all, so a
+full-screen program draws for the screen it is really on. The serial console
+has no such thing: its size is the kernel's.
 
 A display's frames reach the app's callback while it says the display is
 active, and its VNC servers (`crate_config_add_vnc`, a Unix socket or a TCP
