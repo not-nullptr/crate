@@ -28,7 +28,7 @@ use crate_core::run::{RunControl, StopReason};
 use crate_core::window::HostWindow;
 use crate_core::{Error, Result, debug};
 use crate_devices::gicv3::{self, GicV3};
-use crate_devices::virtio::console::{Console, ConsoleInput};
+use crate_devices::virtio::console::{Console, ConsoleInput, ConsoleSize};
 use crate_devices::virtio::gpu::{Gpu, GpuConfig, GpuControl};
 use crate_devices::virtio::input::{Input, InputKind, Inputs};
 use crate_devices::virtio::mmio::VirtioMmio;
@@ -117,7 +117,7 @@ pub struct VirtConfig {
 
 enum ConsoleHandle {
     Serial(Arc<Pl011>),
-    Virtio(ConsoleInput),
+    Virtio(ConsoleInput, ConsoleSize),
 }
 
 pub struct VirtMachine {
@@ -287,7 +287,7 @@ impl VirtMachine {
                     if let Some(ready) = &console.input_ready {
                         device.input().set_input_ready(ready.clone());
                     }
-                    consoles.push(ConsoleHandle::Virtio(device.input()));
+                    consoles.push(ConsoleHandle::Virtio(device.input(), device.size()));
                     devices.push(Box::new(device));
                 }
             }
@@ -406,8 +406,24 @@ impl VirtMachine {
     pub fn console_write(&self, index: usize, bytes: &[u8]) -> usize {
         match self.consoles.get(index) {
             Some(ConsoleHandle::Serial(uart)) => uart.receive(bytes),
-            Some(ConsoleHandle::Virtio(input)) => input.write(bytes),
+            Some(ConsoleHandle::Virtio(input, _)) => input.write(bytes),
             None => 0,
+        }
+    }
+
+    /// Console `index`'s window size, in cells: what the guest's tty reports
+    /// and sends SIGWINCH for (VIRTIO 1.2, 5.3.3's F_SIZE). The serial
+    /// console's size is the kernel's, which no one outside the guest can set.
+    pub fn console_set_size(&self, index: usize, cols: u16, rows: u16) -> Result<()> {
+        match self.consoles.get(index) {
+            Some(ConsoleHandle::Virtio(_, size)) => {
+                size.set(cols, rows);
+                Ok(())
+            }
+            Some(ConsoleHandle::Serial(_)) => Err(Error::InvalidArgument(
+                "the serial console's size is the kernel's own".into(),
+            )),
+            None => Err(Error::InvalidArgument(format!("no console {index}"))),
         }
     }
 }
