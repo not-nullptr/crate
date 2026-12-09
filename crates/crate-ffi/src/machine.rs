@@ -544,3 +544,34 @@ pub unsafe extern "C" fn crate_console_write(
     }))
     .unwrap_or(0)
 }
+
+/// `crate_console_set_size`.
+///
+/// # Safety
+///
+/// `machine` is NULL or a live machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crate_console_set_size(
+    machine: *mut Machine,
+    console: u32,
+    cols: u32,
+    rows: u32,
+) -> Status {
+    guarded(|| {
+        // SAFETY: the caller's contract.
+        let m = match unsafe { machine_ref(machine) } {
+            Ok(m) => m,
+            Err(status) => return status,
+        };
+        let (Ok(cols), Ok(rows)) = (u16::try_from(cols), u16::try_from(rows)) else {
+            return fail(
+                Status::InvalidArgument,
+                format!("{cols}x{rows} cells; a console takes up to 65535 of each"),
+            );
+        };
+        match m.virt.console_set_size(console as usize, cols, rows) {
+            Ok(()) => Status::Ok,
+            Err(e) => fail_with(e),
+        }
+    })
+}

@@ -215,6 +215,17 @@ crate_status crate_config_add_console(crate_config *config, crate_console_kind k
 size_t crate_console_write(crate_machine *machine, uint32_t console, const uint8_t *bytes,
                            size_t length);
 
+/* Console `console`'s window size, in cells: what the guest's tty then reports,
+   and what a full screen program draws for. A virtio console carries it in its
+   configuration space, where Linux reads it as it sets the port up and again at
+   each configuration change, so a new size takes effect at once, SIGWINCH
+   included. The serial console's size is the kernel's own, which nothing outside
+   the guest can set: that, an unknown console, or more than 65535 cells a side
+   is CRATE_ERR_INVALID_ARGUMENT. 0 for either leaves the size unknown, and the
+   guest falls back to the size terminfo gives it. */
+crate_status crate_console_set_size(crate_machine *machine, uint32_t console, uint32_t cols,
+                                    uint32_t rows);
+
 /* ---------------------------------------------------------------- display */
 
 typedef enum crate_gpu {
