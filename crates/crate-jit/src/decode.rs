@@ -167,6 +167,18 @@ impl Mem {
             unprivileged: false,
         }
     }
+
+    /// Whether an exclusive access is of a register pair (LDXP/LDAXP,
+    /// STXP/STLXP), which reaches 16 bytes (`total`) instead of 8.
+    ///
+    /// The second register of a pair may be XZR -- `stxp w10, x9, xzr, [x8]`
+    /// stores a zero to the second word -- so `rt2 != 31` does not mean the
+    /// access is single: the encoding's o1 bit does, and that is what `total`
+    /// counts.
+    pub fn exclusive_pair(&self) -> bool {
+        matches!(self.kind, MemKind::LoadExclusive | MemKind::StoreExclusive)
+            && self.total == 2 << self.size
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -183,9 +195,10 @@ pub enum MemKind {
     /// element replicated: the host runs the same instruction on the host
     /// address.
     VecStruct,
-    /// LDXR/LDAXR, or LDXP/LDAXP when `rt2` is not 31.
+    /// LDXR/LDAXR, or LDXP/LDAXP of a pair (`Mem::exclusive_pair`).
     LoadExclusive,
-    /// STXR/STLXR, or STXP/STLXP when `rt2` is not 31; `rs` gets the status.
+    /// STXR/STLXR, or STXP/STLXP of a pair (`Mem::exclusive_pair`); `rs` gets
+    /// the status.
     StoreExclusive,
     /// LDAR, LDLAR and LDAPR.
     LoadAcquire,
@@ -1130,6 +1143,27 @@ mod tests {
             Op::Memory(m) => {
                 assert!(m.kind == MemKind::StoreExclusive && m.rt2 == 1 && m.rs == 3);
             }
+            other => panic!("{other:?}"),
+        }
+        // stxp w10, x9, xzr, [x8] ; ldxp xzr, x10, [x9] -- XZR as one half of a
+        // pair is a zero (or a discard), and the access still covers 16 bytes.
+        match decode(0xc82a7d09, 0) {
+            Op::Memory(m) => {
+                assert!(m.kind == MemKind::StoreExclusive && m.rt2 == 31);
+                assert!(m.total == 16 && m.exclusive_pair());
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode(0xc87f293f, 0) {
+            Op::Memory(m) => {
+                assert!(m.kind == MemKind::LoadExclusive && m.rt2 == 10);
+                assert!(m.rt == 31 && m.exclusive_pair());
+            }
+            other => panic!("{other:?}"),
+        }
+        // The single-register forms are not pairs, whatever the spare bits say.
+        match decode(0x8804fcc5, 0) {
+            Op::Memory(m) => assert!(!m.exclusive_pair()),
             other => panic!("{other:?}"),
         }
         // casal x0, x1, [x2] ; casp x4, x5, x6, x7, [x8]

@@ -1343,7 +1343,7 @@ impl Block {
             | MemKind::VecStruct
             | MemKind::LoadAcquire
             | MemKind::StoreRelease => false,
-            MemKind::LoadExclusive | MemKind::StoreExclusive if m.rt2 != 31 => true,
+            MemKind::LoadExclusive | MemKind::StoreExclusive if m.exclusive_pair() => true,
             MemKind::CasPair => [m.rt, m.rs, m.rt + 1, m.rs + 1].contains(&18),
             _ => m.rt == 18 || m.rs == 18,
         }
