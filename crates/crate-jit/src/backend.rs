@@ -123,6 +123,17 @@ core::arch::global_asm!(
     exit = const offsets::EXIT,
 );
 
+// The two entry points under the names an ELF target links against: Mach-O
+// adds an underscore to a C symbol and the labels above already carry it, ELF
+// does not, so a Linux build of a test binary would otherwise not link.
+#[cfg(target_os = "linux")]
+core::arch::global_asm!(
+    ".globl crate_jit_enter",
+    ".set crate_jit_enter, _crate_jit_enter",
+    ".globl crate_jit_epilogue",
+    ".set crate_jit_epilogue, _crate_jit_epilogue",
+);
+
 // The guest's FPCR and FPSR live in the host's registers of this thread (see
 // the trampoline); the dispatcher reads and writes them there.
 fn fpcr() -> u64 {
